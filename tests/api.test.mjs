@@ -496,6 +496,97 @@ test('Multiplayer & Sandbox rooms: auth gate, XSS sanitization, password, kick, 
     body: { roomId: room.id, lastEventSeq: 0 },
   });
   assert.equal(closedSync.status, 410);
+
+  // Host leaving lobby room disbands room instead of migrating host to peer
+  const lobbyRoomRes = await api('/api/rooms/create', {
+    method: 'POST',
+    token: hostToken,
+    ip: '10.0.4.2',
+    body: { name: 'Room Lobby Host', mode: 'multiplayer', maxPlayers: 4, difficulty: 'normal' },
+  });
+  assert.equal(lobbyRoomRes.status, 201);
+  const lobbyRoomId = lobbyRoomRes.json.room.id;
+  const peerJoinLobby = await api('/api/rooms/join', {
+    method: 'POST',
+    token: peerToken,
+    ip: '10.0.4.3',
+    body: { roomId: lobbyRoomId },
+  });
+  assert.equal(peerJoinLobby.status, 200);
+  const hostLeaveLobby = await api('/api/rooms/leave', {
+    method: 'POST',
+    token: hostToken,
+    ip: '10.0.4.2',
+    body: { roomId: lobbyRoomId },
+  });
+  assert.equal(hostLeaveLobby.status, 200);
+  const listAfterLobbyDisband = await api('/api/rooms/list?mode=all', {
+    token: peerToken,
+    ip: '10.0.4.3',
+  });
+  assert.equal(listAfterLobbyDisband.status, 200);
+  assert.ok(!listAfterLobbyDisband.json.rooms.some((r) => r.id === lobbyRoomId));
+  const peerSyncLobbyAfter = await api('/api/rooms/sync', {
+    method: 'POST',
+    token: peerToken,
+    ip: '10.0.4.3',
+    body: { roomId: lobbyRoomId, lastEventSeq: 0 },
+  });
+  assert.equal(peerSyncLobbyAfter.status, 410);
+  assert.equal(peerSyncLobbyAfter.json.code, 'ROOM_CLOSED');
+  assert.equal(peerSyncLobbyAfter.json.error, 'Host telah keluar dari permainan. Room dibubarkan.');
+
+  // Host leaving active playing room disbands room immediately (no host migration)
+  const playRoomRes = await api('/api/rooms/create', {
+    method: 'POST',
+    token: hostToken,
+    ip: '10.0.4.2',
+    body: { name: 'Room Play Host', mode: 'multiplayer', maxPlayers: 4, difficulty: 'normal' },
+  });
+  assert.equal(playRoomRes.status, 201);
+  const playRoomId = playRoomRes.json.room.id;
+  assert.equal(
+    (
+      await api('/api/rooms/join', {
+        method: 'POST',
+        token: peerToken,
+        ip: '10.0.4.3',
+        body: { roomId: playRoomId },
+      })
+    ).status,
+    200
+  );
+  assert.equal(
+    (
+      await api('/api/rooms/start', {
+        method: 'POST',
+        token: hostToken,
+        ip: '10.0.4.2',
+        body: { roomId: playRoomId },
+      })
+    ).status,
+    200
+  );
+  assert.equal(
+    (
+      await api('/api/rooms/leave', {
+        method: 'POST',
+        token: hostToken,
+        ip: '10.0.4.2',
+        body: { roomId: playRoomId },
+      })
+    ).status,
+    200
+  );
+  const peerSyncPlayAfter = await api('/api/rooms/sync', {
+    method: 'POST',
+    token: peerToken,
+    ip: '10.0.4.3',
+    body: { roomId: playRoomId, lastEventSeq: 0 },
+  });
+  assert.equal(peerSyncPlayAfter.status, 410);
+  assert.equal(peerSyncPlayAfter.json.code, 'ROOM_CLOSED');
+  assert.equal(peerSyncPlayAfter.json.error, 'Host telah keluar dari permainan. Room dibubarkan.');
 });
 
 test('Admin force-login, CSRF enforcement, user/room/server/redeem/IP security controls', async () => {

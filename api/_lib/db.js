@@ -2262,16 +2262,33 @@ export async function leaveRoom({ roomId, userId, username }) {
   await ensureSchema();
   if (isMemoryMode()) {
     const room = mem.rooms.get(roomId);
-    if (!room) return;
+    if (!room) return { closed: false };
+    const wasHost = room.host_user_id === userId;
     const playersMap = mem.roomPlayers.get(roomId);
     if (playersMap) {
       playersMap.delete(userId);
+    }
+    if (wasHost) {
+      room.status = 'closed';
+      room.world_state = { ...(room.world_state || {}), closedReason: 'host_left' };
+      room.updated_at = new Date();
+      if (playersMap) {
+        playersMap.clear();
+      }
+      await appendRoomEvent({
+        roomId,
+        senderUserId: userId,
+        senderUsername: username,
+        eventType: 'room_closed',
+        payload: { reason: 'host_left', hostUserId: userId, hostUsername: username },
+      });
+      return { closed: true, reason: 'host_left' };
     }
     const remaining = getMemRoomPlayersArray(roomId);
     if (remaining.length === 0) {
       room.status = 'closed';
       room.updated_at = new Date();
-      return;
+      return { closed: true, reason: 'empty' };
     }
     await appendRoomEvent({
       roomId,
@@ -2280,30 +2297,36 @@ export async function leaveRoom({ roomId, userId, username }) {
       eventType: 'player_left',
       payload: { userId, username },
     });
-    if (room.host_user_id === userId) {
-      const nextHost = remaining[0];
-      nextHost.is_host = true;
-      nextHost.is_ready = true;
-      room.host_user_id = nextHost.user_id;
-      await appendRoomEvent({
-        roomId,
-        senderUserId: nextHost.user_id,
-        senderUsername: nextHost.username,
-        eventType: 'host_changed',
-        payload: { newHostUserId: nextHost.user_id, newHostUsername: nextHost.username },
-      });
-    }
-    return;
+    return { closed: false };
   }
 
   const sql = getSql();
   const room = await findRoomById(roomId);
-  if (!room) return;
+  if (!room) return { closed: false };
+  const wasHost = room.host_user_id === userId;
+  if (wasHost) {
+    await sql`
+      UPDATE rooms
+      SET status = 'closed',
+          world_state = COALESCE(world_state, '{}'::jsonb) || '{"closedReason":"host_left"}'::jsonb,
+          updated_at = NOW()
+      WHERE id = ${roomId}
+    `;
+    await sql`DELETE FROM room_players WHERE room_id = ${roomId}`;
+    await appendRoomEvent({
+      roomId,
+      senderUserId: userId,
+      senderUsername: username,
+      eventType: 'room_closed',
+      payload: { reason: 'host_left', hostUserId: userId, hostUsername: username },
+    });
+    return { closed: true, reason: 'host_left' };
+  }
   await sql`DELETE FROM room_players WHERE room_id = ${roomId} AND user_id = ${userId}`;
   const remaining = await getRoomPlayers(roomId);
   if (remaining.length === 0) {
     await sql`UPDATE rooms SET status = 'closed', updated_at = NOW() WHERE id = ${roomId}`;
-    return;
+    return { closed: true, reason: 'empty' };
   }
   await appendRoomEvent({
     roomId,
@@ -2312,24 +2335,7 @@ export async function leaveRoom({ roomId, userId, username }) {
     eventType: 'player_left',
     payload: { userId, username },
   });
-  if (room.host_user_id === userId) {
-    const nextHost = remaining[0];
-    await sql`
-      UPDATE room_players SET is_host = TRUE, is_ready = TRUE
-      WHERE room_id = ${roomId} AND user_id = ${nextHost.user_id}
-    `;
-    await sql`
-      UPDATE rooms SET host_user_id = ${nextHost.user_id}, updated_at = NOW()
-      WHERE id = ${roomId}
-    `;
-    await appendRoomEvent({
-      roomId,
-      senderUserId: nextHost.user_id,
-      senderUsername: nextHost.username,
-      eventType: 'host_changed',
-      payload: { newHostUserId: nextHost.user_id, newHostUsername: nextHost.username },
-    });
-  }
+  return { closed: false };
 }
 
 export async function setPlayerReady({ roomId, userId, isReady }) {
@@ -2545,18 +2551,27 @@ export async function syncRoom({
     }
 
     const remaining = getMemRoomPlayersArray(roomId);
-    if (!remaining.some((p) => p.user_id === room.host_user_id) && remaining.length > 0) {
-      const nextHost = remaining[0];
-      nextHost.is_host = true;
-      nextHost.is_ready = true;
-      room.host_user_id = nextHost.user_id;
+    if (!remaining.some((p) => p.user_id === room.host_user_id)) {
+      room.status = 'closed';
+      room.world_state = { ...(room.world_state || {}), closedReason: 'host_left' };
+      room.updated_at = new Date();
+      if (playersMap) {
+        playersMap.clear();
+      }
       await appendRoomEvent({
         roomId,
-        senderUserId: nextHost.user_id,
-        senderUsername: nextHost.username,
-        eventType: 'host_changed',
-        payload: { newHostUserId: nextHost.user_id, newHostUsername: nextHost.username },
+        senderUserId: room.host_user_id,
+        senderUsername: '',
+        eventType: 'room_closed',
+        payload: { reason: 'host_left', hostUserId: room.host_user_id },
       });
+      return {
+        closed: true,
+        reason: 'host_left',
+        room: normalizeRoomRow(room),
+        players: [],
+        events: [],
+      };
     }
 
     if (room.host_user_id === userId && worldState !== undefined) {
@@ -2640,28 +2655,33 @@ export async function syncRoom({
   }
 
   let currentPlayers = await getRoomPlayers(roomId);
-  let effectiveHostId = roomBefore.host_user_id;
+  const effectiveHostId = roomBefore.host_user_id;
   const hostEntry = currentPlayers.find((p) => p.user_id === effectiveHostId);
-  if (currentPlayers.length > 0 && !hostEntry) {
-    const nextHost = currentPlayers[0];
-    effectiveHostId = nextHost.user_id;
+  if (!hostEntry) {
     await sql`
-      UPDATE room_players SET is_host = TRUE, is_ready = TRUE
-      WHERE room_id = ${roomId} AND user_id = ${nextHost.user_id}
-    `;
-    await sql`
-      UPDATE rooms SET host_user_id = ${nextHost.user_id}, updated_at = NOW()
+      UPDATE rooms
+      SET status = 'closed',
+          world_state = COALESCE(world_state, '{}'::jsonb) || '{"closedReason":"host_left"}'::jsonb,
+          updated_at = NOW()
       WHERE id = ${roomId}
     `;
+    await sql`DELETE FROM room_players WHERE room_id = ${roomId}`;
     await appendRoomEvent({
       roomId,
-      senderUserId: nextHost.user_id,
-      senderUsername: nextHost.username,
-      eventType: 'host_changed',
-      payload: { newHostUserId: nextHost.user_id, newHostUsername: nextHost.username },
+      senderUserId: effectiveHostId,
+      senderUsername: '',
+      eventType: 'room_closed',
+      payload: { reason: 'host_left', hostUserId: effectiveHostId },
     });
-    currentPlayers = await getRoomPlayers(roomId);
-  } else if (hostEntry && !hostEntry.is_host) {
+    return {
+      closed: true,
+      reason: 'host_left',
+      room: await findRoomById(roomId),
+      players: [],
+      events: [],
+    };
+  }
+  if (!hostEntry.is_host) {
     await sql`
       UPDATE room_players SET is_host = TRUE, is_ready = TRUE
       WHERE room_id = ${roomId} AND user_id = ${effectiveHostId}

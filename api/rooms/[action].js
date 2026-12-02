@@ -22,6 +22,14 @@ import {
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+function closedRoomMessage(room, fallbackReason = '') {
+  const reason = String(room?.world_state?.closedReason || fallbackReason || '');
+  if (reason === 'host_left') {
+    return 'Host telah keluar dari permainan. Room dibubarkan.';
+  }
+  return 'Room sudah ditutup.';
+}
+
 function generateRoomCode() {
   let code = '';
   for (let i = 0; i < 6; i += 1) {
@@ -236,7 +244,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Room tidak ditemukan.', code: 'ROOM_NOT_FOUND' });
     }
     if (room.status === 'closed') {
-      return sendJson(res, 410, { ok: false, error: 'Room sudah ditutup.', code: 'ROOM_CLOSED' });
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(room),
+        code: 'ROOM_CLOSED',
+        reason: room?.world_state?.closedReason || 'closed',
+      });
     }
 
     const currentPlayers = await db.getRoomPlayers(room.id);
@@ -345,7 +358,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Room tidak ditemukan.', code: 'ROOM_NOT_FOUND' });
     }
     if (room.status === 'closed') {
-      return sendJson(res, 410, { ok: false, error: 'Room sudah ditutup.', code: 'ROOM_CLOSED' });
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(room),
+        code: 'ROOM_CLOSED',
+        reason: room?.world_state?.closedReason || 'closed',
+      });
     }
     const updated = await db.setPlayerReady({
       roomId: room.id,
@@ -383,7 +401,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Room tidak ditemukan.', code: 'ROOM_NOT_FOUND' });
     }
     if (room.status === 'closed') {
-      return sendJson(res, 410, { ok: false, error: 'Room sudah ditutup.', code: 'ROOM_CLOSED' });
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(room),
+        code: 'ROOM_CLOSED',
+        reason: room?.world_state?.closedReason || 'closed',
+      });
     }
     if (room.host_user_id !== auth.user.id) {
       return sendJson(res, 403, {
@@ -445,7 +468,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Room tidak ditemukan.', code: 'ROOM_NOT_FOUND' });
     }
     if (room.status === 'closed') {
-      return sendJson(res, 410, { ok: false, error: 'Room sudah ditutup.', code: 'ROOM_CLOSED' });
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(room),
+        code: 'ROOM_CLOSED',
+        reason: room?.world_state?.closedReason || 'closed',
+      });
     }
     if (room.host_user_id !== auth.user.id) {
       return sendJson(res, 403, {
@@ -502,7 +530,12 @@ export default async function handler(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Room tidak ditemukan.', code: 'ROOM_NOT_FOUND' });
     }
     if (room.status === 'closed') {
-      return sendJson(res, 410, { ok: false, error: 'Room sudah ditutup.', code: 'ROOM_CLOSED' });
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(room),
+        code: 'ROOM_CLOSED',
+        reason: room?.world_state?.closedReason || 'closed',
+      });
     }
 
     const currentPlayers = await db.getRoomPlayers(room.id);
@@ -554,6 +587,14 @@ export default async function handler(req, res) {
         ok: false,
         error: 'Anda bukan anggota room ini.',
         code: 'NOT_A_MEMBER',
+      });
+    }
+    if (synced.closed) {
+      return sendJson(res, 410, {
+        ok: false,
+        error: closedRoomMessage(synced.room, synced.reason),
+        code: 'ROOM_CLOSED',
+        reason: synced.reason || 'host_left',
       });
     }
 
